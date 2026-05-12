@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>iSmart DB Control Panel</title>
+
+    <!-- MQTT over WebSocket — connects to broker without a native TCP socket -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+    <!-- Google Font: Rajdhani (display) + DM Mono (data readouts) -->
+    <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+    <style>
+        /* ============================================================
+           DESIGN TOKENS — change these to retheme the whole panel
+        ============================================================ */
+        :root {
+            --bg-page:       #07090F;   /* near-black page background     */
+            --bg-card:       #0D1220;   /* card / panel surfaces           */
+            --bg-card-2:     #111826;   /* slightly lighter card variant   */
+            --border:        #1E2D45;   /* subtle border between elements  */
+            --accent:        #1A8FFF;   /* primary blue accent             */
+            --accent-dim:    #0F5FAA;   /* darker blue for shadows/glows   */
+            --accent-glow:   rgba(26,143,255,0.22);
+            --on-color:      #1A8FFF;   /* relay ON  state                 */
+            --off-color:     #1A2540;   /* relay OFF state                 */
+            --on-text:       #FFFFFF;
+            --off-text:      #4A6080;
+            --danger:        #FF4455;   /* disconnected / error            */
+            --success:       #22DD88;   /* connected / live                */
+            --text-primary:  #E8EDF5;
+            --text-secondary:#7A9AB8;
+            --text-data:     #1A8FFF;   /* live data value color           */
+            --font-ui:       'Rajdhani', sans-serif;
+            --font-data:     'DM Mono',  monospace;
+        }
+
+        /* ============================================================
+           GLOBAL RESET
+        ============================================================ */
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: var(--font-ui);
+            background: var(--bg-page);
+            color: var(--text-primary);
+            min-height: 100vh;
+            padding: 24px 16px 48px;
+
+            /* subtle grid lines on background for "tech board" feel */
+            background-image:
+                linear-gradient(rgba(26,143,255,0.04) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(26,143,255,0.04) 1px, transparent 1px);
+            background-size: 40px 40px;
+        }
+
+        /* ============================================================
+           MAIN CONTAINER
+        ============================================================ */
+        .container {
+            max-width: 960px;
+            margin: 0 auto;
+        }
+
+        /* ============================================================
+           HEADER
+        ============================================================ */
+        header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 28px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        /* Logo / title block */
+        .header-title {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        /* Animated power icon */
+        .logo-icon {
+            width: 36px;
+            height: 36px;
+            border: 2px solid var(--accent);
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 0 12px var(--accent-glow);
+        }
+
+        .logo-icon svg {
+            width: 20px;
+            height: 20px;
+            fill: var(--accent);
+        }
+
+        h1 {
+            font-size: 22px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            color: var(--text-primary);
+        }
+
+        h1 span {
+            color: var(--accent);  /* "iSmart" in blue */
+        }
+
+        .subtitle {
+            font-size: 12px;
+            color: var(--text-secondary);
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            font-family: var(--font-data);
+        }
+
+        /* Connection badge — top-right corner */
+        #status {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-family: var(--font-data);
+            font-size: 11px;
+            letter-spacing: 1px;
+            color: var(--text-secondary);
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            padding: 6px 12px;
+            border-radius: 20px;
+            transition: color 0.4s;
+        }
+
+        /* Blinking dot indicator next to status text */
+        #status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--danger);  /* starts red until connected */
+            transition: background 0.4s;
+        }
+
+        /* When connected: dot turns green and pulses */
+        #status-dot.live {
+            background: var(--success);
+            animation: pulse-dot 2s ease-in-out infinite;
+        }
+
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 1; }
+            50%       { opacity: 0.3; }
+        }
+
+        /* ============================================================
+           ENERGY STATS ROW
+        ============================================================ */
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+            margin-bottom: 28px;
+        }
+
+        .stat-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 18px 20px;
+            position: relative;
+            overflow: hidden;
+        }
+
+        /* Blue left accent bar on each stat card */
+        .stat-card::before {
+            content: '';
+            position: absolute;
+            left: 0; top: 16px; bottom: 16px;
+            width: 3px;
+            background: var(--accent);
+            border-radius: 0 2px 2px 0;
+        }
+
+        .stat-label {
+            font-size: 10px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: var(--text-secondary);
+            font-family: var(--font-data);
+            margin-bottom: 6px;
+        }
+
+        .stat-value {
+            font-family: var(--font-data);
+            font-size: 28px;
+            font-weight: 500;
+            color: var(--text-data);   /* bright blue data value */
+            line-height: 1;
+        }
+
+        .stat-unit {
+            font-size: 13px;
+            color: var(--text-secondary);
+            margin-left: 4px;
+        }
+
+        /* Subtle shimmer animation on data values when they update */
+        @keyframes data-flash {
+            0%   { color: #FFFFFF; }
+            100% { color: var(--text-data); }
+        }
+
+        .flash { animation: data-flash 0.4s ease-out; }
+
+        /* ============================================================
+           SECTION HEADING
+        ============================================================ */
+        .section-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 14px;
+        }
+
+        .section-title {
+            font-size: 11px;
+            letter-spacing: 2.5px;
+            text-transform: uppercase;
+            color: var(--text-secondary);
+            font-family: var(--font-data);
+        }
+
+        /* "ALL ON / ALL OFF" quick-control buttons */
+        .quick-btns {
+            display: flex;
+            gap: 8px;
+        }
+
+        .quick-btn {
+            font-family: var(--font-data);
+            font-size: 10px;
+            letter-spacing: 1px;
+            padding: 5px 12px;
+            border-radius: 4px;
+            border: 1px solid var(--border);
+            background: var(--bg-card);
+            color: var(--text-secondary);
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .quick-btn:hover {
+            border-color: var(--accent);
+            color: var(--accent);
+        }
+
+        /* ============================================================
+           RELAY BUTTON GRID — 32 channels
+        ============================================================ */
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+            gap: 8px;
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 16px;
+        }
+
+        /* Each relay button */
+        .relay-btn {
+            padding: 0;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            cursor: pointer;
+            background: var(--off-color);
+            transition: background 0.2s, border-color 0.2s, box-shadow 0.2s, transform 0.1s;
+            position: relative;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 64px;
+            gap: 4px;
+        }
+
+        /* Channel number label inside button */
+        .relay-btn .ch-num {
+            font-family: var(--font-data);
+            font-size: 9px;
+            letter-spacing: 1px;
+            color: var(--off-text);
+            transition: color 0.2s;
+        }
+
+        /* CH label text */
+        .relay-btn .ch-label {
+            font-family: var(--font-ui);
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--off-text);
+            transition: color 0.2s;
+            letter-spacing: 0.5px;
+        }
+
+        /* Small state indicator circle */
+        .relay-btn .indicator {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--off-text);
+            transition: background 0.2s, box-shadow 0.2s;
+        }
+
+        /* ---- ON state ---- */
+        .relay-btn.on {
+            background: var(--on-color);
+            border-color: var(--accent);
+            box-shadow: 0 0 14px var(--accent-glow), inset 0 0 8px rgba(255,255,255,0.05);
+        }
+
+        .relay-btn.on .ch-num   { color: rgba(255,255,255,0.7); }
+        .relay-btn.on .ch-label { color: #FFFFFF; }
+        .relay-btn.on .indicator {
+            background: #FFFFFF;
+            box-shadow: 0 0 6px #FFFFFF;
+        }
+
+        /* Press feedback */
+        .relay-btn:active { transform: scale(0.95); }
+
+        /* ============================================================
+           FOOTER
+        ============================================================ */
+        footer {
+            margin-top: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding-top: 14px;
+            border-top: 1px solid var(--border);
+        }
+
+        .footer-info {
+            font-family: var(--font-data);
+            font-size: 10px;
+            color: var(--text-secondary);
+            letter-spacing: 1px;
+        }
+
+        /* ON channel counter badge */
+        #active-count {
+            font-family: var(--font-data);
+            font-size: 10px;
+            color: var(--accent);
+            background: rgba(26,143,255,0.1);
+            border: 1px solid rgba(26,143,255,0.25);
+            padding: 4px 10px;
+            border-radius: 20px;
+        }
+
+        /* ============================================================
+           RESPONSIVE — stack stats vertically on small screens
+        ============================================================ */
+        @media (max-width: 560px) {
+            .stats { grid-template-columns: 1fr; }
+            header { flex-direction: column; align-items: flex-start; gap: 12px; }
+            .stat-value { font-size: 22px; }
+        }
+    </style>
+</head>
+
+<body>
+<div class="container">
+
+    <!-- ============================================================
+         HEADER — title + live connection badge
+    ============================================================ -->
+    <header>
+        <div class="header-title">
+            <!-- Power / lightning bolt icon -->
+            <div class="logo-icon">
+                <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
+                </svg>
+            </div>
+
+            <div>
+                <h1><span>iSmart</span> Distribution Box</h1>
+                <p class="subtitle">32-Channel IoT Control Panel</p>
+            </div>
+        </div>
+
+        <!-- Connection status badge (updated via JS) -->
+        <div id="status">
+            <span id="status-dot"></span>
+            <span id="status-text">Connecting…</span>
+        </div>
+    </header>
+
+
+    <!-- ============================================================
+         ENERGY STATS — Voltage, Current, Power
+         Values are updated in real-time by the MQTT message handler
+    ============================================================ -->
+    <div class="stats">
+        <div class="stat-card">
+            <div class="stat-label">Voltage</div>
+            <div class="stat-value">
+                <span id="volt">0.0</span>
+                <span class="stat-unit">V</span>
+            </div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-label">Current</div>
+            <div class="stat-value">
+                <span id="curr">0.0</span>
+                <span class="stat-unit">A</span>
+            </div>
+        </div>
+
+        <div class="stat-card">
+            <div class="stat-label">Power</div>
+            <div class="stat-value">
+                <span id="pwr">0.0</span>
+                <span class="stat-unit">W</span>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- ============================================================
+         RELAY GRID — 32 channel toggle buttons
+    ============================================================ -->
+    <div class="section-header">
+        <span class="section-title">Channel Control</span>
+        <div class="quick-btns">
+            <!-- Quick-control: turn all channels ON at once -->
+            <button class="quick-btn" onclick="setAll(true)">ALL ON</button>
+            <!-- Quick-control: turn all channels OFF at once -->
+            <button class="quick-btn" onclick="setAll(false)">ALL OFF</button>
+        </div>
+    </div>
+
+    <!-- Buttons are generated dynamically below via JavaScript -->
+    <div class="grid" id="button-grid"></div>
+
+
+    <!-- ============================================================
+         FOOTER — device ID + active channel count
+    ============================================================ -->
+    <footer>
+        <span class="footer-info">DEVICE · <span id="dev-id">—</span></span>
+        <span id="active-count">0 / 32 ON</span>
+    </footer>
+
+</div><!-- /container -->
+
+
+<!-- ============================================================
+     MQTT + CONTROL LOGIC
+============================================================ -->
+<script>
+    /* ------------------------------------------------------------------
+       CONFIGURATION
+       These values come from your hardware technician.
+       deviceId  — unique MAC-style ID of your ESP8266 module
+       broker    — WebSocket address of the MQTT broker
+       subTopic  — topic the ESP publishes energy data TO (we subscribe)
+       pubTopic  — topic we publish relay commands TO (ESP subscribes)
+    ------------------------------------------------------------------ */
+    const deviceId  = "600194429A29";
+    const broker    = "ws://portals.sake.org.ng:8083";
+    const subTopic  = `${deviceId}/ds/600194429A29`;   // Device → Server
+    const pubTopic  = `${deviceId}/sd/600194429A29`;   // Server → Device
+
+    /* Show device ID in footer */
+    document.getElementById('dev-id').textContent = deviceId;
+
+    /* Track how many relays are currently ON */
+    let activeCount = 0;
+
+
+    /* ------------------------------------------------------------------
+       MQTT CONNECTION
+       mqtt.connect() opens a WebSocket to the broker.
+       The 'connect' event fires once the handshake is complete.
+    ------------------------------------------------------------------ */
+    const client = mqtt.connect(broker);
+
+    const statusDot  = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+
+    client.on('connect', () => {
+        /* Update UI badge to "connected" */
+        statusText.textContent = 'CONNECTED';
+        statusDot.classList.add('live');       /* starts pulsing green */
+
+        /* Subscribe to the energy-data topic from the device */
+        client.subscribe(subTopic);
+    });
+
+    client.on('error', (err) => {
+        /* Show connection error in the badge */
+        statusText.textContent = 'ERROR';
+        statusDot.classList.remove('live');
+        console.error('MQTT error:', err);
+    });
+
+    client.on('close', () => {
+        statusText.textContent = 'DISCONNECTED';
+        statusDot.classList.remove('live');
+    });
+
+
+    /* ------------------------------------------------------------------
+       INCOMING DATA HANDLER
+       Fires every time the device publishes energy telemetry.
+       Expected payload format: "240.1,4.25,935.6"  (CSV: V, A, W)
+       If your device sends JSON instead, swap in JSON.parse() below.
+    ------------------------------------------------------------------ */
+    client.on('message', (topic, message) => {
+        const raw = message.toString();
+        console.log('↓ Received:', raw);
+
+        try {
+            const vals = raw.split(',');
+
+            if (vals.length >= 3) {
+                /* Update each stat card and play the flash animation */
+                updateStat('volt', parseFloat(vals[0]).toFixed(1));
+                updateStat('curr', parseFloat(vals[1]).toFixed(2));
+                updateStat('pwr',  parseFloat(vals[2]).toFixed(1));
+            }
+        } catch (e) {
+            console.error('Parse error:', e);
+        }
+    });
+
+    /* Helper: update a stat value and trigger the flash animation */
+    function updateStat(id, value) {
+        const el = document.getElementById(id);
+        el.textContent = value;
+        el.classList.remove('flash');
+        /* Force reflow so re-adding the class retriggers the animation */
+        void el.offsetWidth;
+        el.classList.add('flash');
+    }
+
+
+    /* ------------------------------------------------------------------
+       BUILD THE RELAY GRID
+       Creates 32 buttons (CH 1 – CH 32) dynamically and appends them
+       to the #button-grid div. Each button tracks its own ON/OFF state.
+    ------------------------------------------------------------------ */
+    const grid = document.getElementById('button-grid');
+
+    for (let i = 1; i <= 32; i++) {
+        const btn = document.createElement('button');
+        btn.className = 'relay-btn off';
+        btn.dataset.relay = i;   /* store channel number on the element */
+
+        /* Inner layout: channel number + label + status dot */
+        btn.innerHTML = `
+            <span class="ch-num">CH</span>
+            <span class="ch-label">${String(i).padStart(2, '0')}</span>
+            <span class="indicator"></span>
+        `;
+
+        btn.addEventListener('click', () => toggleRelay(i, btn));
+        grid.appendChild(btn);
+    }
+
+
+    /* ------------------------------------------------------------------
+       TOGGLE RELAY
+       Determines current state, builds the MQTT command payload,
+       publishes it, then flips the button's visual state.
+    ------------------------------------------------------------------ */
+    function toggleRelay(num, element) {
+        const turningOn = element.classList.contains('off');
+        const action    = turningOn ? 'ON' : 'OFF';
+
+        /* Build JSON command — format expected by the ESP firmware */
+        const payload = JSON.stringify({ relay: num, action: action });
+
+        /* Publish to the Server → Device topic */
+        client.publish(pubTopic, payload);
+        console.log('↑ Published:', payload);
+
+        /* Flip button visual state */
+        element.classList.toggle('on');
+        element.classList.toggle('off');
+
+        /* Update the active-channel counter in the footer */
+        activeCount += turningOn ? 1 : -1;
+        refreshCounter();
+    }
+
+
+    /* ------------------------------------------------------------------
+       ALL ON / ALL OFF
+       Quick-control buttons that send individual commands for every
+       relay channel in sequence (the ESP expects one relay per message).
+    ------------------------------------------------------------------ */
+    function setAll(turnOn) {
+        const action  = turnOn ? 'ON' : 'OFF';
+        const buttons = document.querySelectorAll('.relay-btn');
+
+        buttons.forEach((btn, idx) => {
+            const num = idx + 1;
+
+            /* Only send/toggle if the state actually changes */
+            const alreadyOn  = btn.classList.contains('on');
+            const alreadyOff = btn.classList.contains('off');
+
+            if (turnOn && alreadyOff) {
+                client.publish(pubTopic, JSON.stringify({ relay: num, action: 'ON' }));
+                btn.classList.replace('off', 'on');
+            } else if (!turnOn && alreadyOn) {
+                client.publish(pubTopic, JSON.stringify({ relay: num, action: 'OFF' }));
+                btn.classList.replace('on', 'off');
+            }
+        });
+
+        /* Recount from scratch after bulk operation */
+        activeCount = turnOn ? 32 : 0;
+        refreshCounter();
+    }
+
+
+    /* ------------------------------------------------------------------
+       UPDATE ACTIVE-CHANNEL COUNTER (footer badge)
+    ------------------------------------------------------------------ */
+    function refreshCounter() {
+        document.getElementById('active-count').textContent =
+            `${activeCount} / 32 ON`;
+    }
+</script>
+
+</body>
+</html>
